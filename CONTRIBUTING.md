@@ -6,6 +6,7 @@ Bug reports, ideas and pull requests are welcome.
 
 - **Bugs and ideas:** open an issue using one of the templates. Include your aghouse version (`aghouse ping`) and Windows version.
 - **Security problems:** report them privately, as [SECURITY.md](SECURITY.md) describes.
+- **Conduct:** everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Building
 
