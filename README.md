@@ -240,6 +240,8 @@ assets/            logo sources (SVG); build-icons.ps1 regenerates the PNGs and 
 
 **Where are my settings?** `%APPDATA%\aghouse\settings.json`. Uninstalling keeps them.
 
+**How do I take part?** Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md); see [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute.
+
 ## Known limitations
 
 - The terminal control is a native child window, so WPF can't draw on top of it. Attention rings are drawn around panes, never over them.
