@@ -68,7 +68,7 @@ namespace AgHouse.Tests
         private void Guard()
         {
             var dir = Path.GetFullPath(AppStorage.Dir);
-            var inside = dir.StartsWith(_root, StringComparison.OrdinalIgnoreCase);
+            var inside = (dir + Path.DirectorySeparatorChar).StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
             var real = string.Equals(dir.TrimEnd('\\', '/'), Path.GetFullPath(RealDir).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
             if (!inside || real)
                 throw new InvalidOperationException($"AppStorage.Dir ('{dir}') is not inside the test temp folder; refusing to touch it.");
@@ -77,6 +77,7 @@ namespace AgHouse.Tests
         // ---- thin wrappers so no call reaches the disk without the guard ----
         private AppSettings LoadSettings(out SettingsProblem? problem) { Guard(); return AppStorage.LoadSettings(out problem); }
         private void EnsureSettingsFile() { Guard(); AppStorage.EnsureSettingsFile(); }
+        private bool SaveSettings(AppSettings s) { Guard(); return AppStorage.SaveSettings(s); }
         private SessionDto? LoadSession() { Guard(); return AppStorage.LoadSession(); }
         private void SaveSession(SessionDto s) { Guard(); AppStorage.SaveSession(s); }
 
@@ -215,7 +216,7 @@ namespace AgHouse.Tests
         public void Settings_SyntaxError_LeavesFileAsIs_UsesDefaults_AndReportsTheLine()
         {
             // The README: "aghouse leaves it as it is, runs on default settings, and shows the line with the error".
-            // Line 3 is missing the comma after "dark"'s neighbour, so the parser reports the problem on line 3.
+            // The comma after "dark" on line 2 is missing, so the parser reports the problem on line 3.
             const string text = "{\r\n  \"theme\": \"dark\"\r\n  \"fontSize\": 20\r\n}\r\n";
             WriteFile(SettingsFile(_root), text);
             var before = File.ReadAllBytes(SettingsFile(_root));
@@ -259,7 +260,7 @@ namespace AgHouse.Tests
         }
 
         [Fact]
-        public void Settings_LockedFile_IsReportedAsUnreadable_AndKeptIntact()
+        public void Settings_LockedFile_IsReportedAsUnreadable_AndKeptIntact_WindowsOnly()
         {
             // File locking with FileShare.None is only dependable on Windows (the only OS this app and its CI run on).
             if (!OperatingSystem.IsWindows()) return;
@@ -404,7 +405,7 @@ namespace AgHouse.Tests
         }
 
         [Fact]
-        public void Session_LockedFile_IsNull()
+        public void Session_LockedFile_IsNull_WindowsOnly()
         {
             if (!OperatingSystem.IsWindows()) return;
 
@@ -441,5 +442,159 @@ namespace AgHouse.Tests
             using var doc = JsonDocument.Parse(File.ReadAllText(SessionFile(_root)));
             Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
         }
-    }
+
+        // ---------------- SaveSettings ----------------
+
+        [Fact]
+        public void SaveSettings_WritesOurKeys_AndKeepsUnknownKeys()
+        {
+            WriteFile(SettingsFile(_root), """{ "theme": "dark", "myOwnNote": { "keep": [1, 2, 3] }, "other": "x" }""");
+
+            var ok = SaveSettings(new AppSettings { Theme = "light", FontSize = 15 });
+
+            Assert.True(ok);
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(SettingsFile(_root)))!.AsObject();
+            Assert.Equal("light", (string?)root["theme"]);
+            Assert.Equal(15, (int?)root["fontSize"]);
+            Assert.Equal("x", (string?)root["other"]);
+            Assert.Equal(3, root["myOwnNote"]!["keep"]!.AsArray().Count);
+        }
+
+        [Fact]
+        public void SaveSettings_MissingFile_IsCreated_AndCanBeReadBack()
+        {
+            var ok = SaveSettings(new AppSettings { FontFamily = "Consolas", Toasts = false });
+
+            Assert.True(ok);
+            var back = LoadSettings(out var problem);
+            Assert.Null(problem);
+            Assert.Equal("Consolas", back.FontFamily);
+            Assert.False(back.Toasts);
+        }
+
+        [Theory]
+        [InlineData("{ this is not json")]
+        [InlineData("[1, 2]")]
+        [InlineData("")]
+        public void SaveSettings_UnparsableFile_IsLeftByteForByte_AndReturnsFalse(string text)
+        {
+            WriteFile(SettingsFile(_root), text);
+            var before = File.ReadAllBytes(SettingsFile(_root));
+            var logged = AgHouse.App.Log.Messages.Count;
+
+            var ok = SaveSettings(new AppSettings { Theme = "dark" });
+
+            Assert.False(ok);
+            Assert.Equal(before, File.ReadAllBytes(SettingsFile(_root)));
+            Assert.Equal([SettingsFile(_root)], Directory.GetFileSystemEntries(_root));
+            Assert.Contains(AgHouse.App.Log.Messages.Skip(logged), m => m.StartsWith("settings: not saving over an unreadable file"));
+        }
+
+        [Fact]
+        public void SaveSettings_LeavesNoTempFileBehind()
+        {
+            SaveSettings(new AppSettings());
+            SaveSettings(new AppSettings { Theme = "dark" });
+
+            Assert.Equal([SettingsFile(_root)], Directory.GetFileSystemEntries(_root));
+        }
+
+        [Fact]
+        public void SaveSettings_BlankThemes_RoundTripAsWindows()
+        {
+            var settings = new AppSettings { DarkTheme = "  ", LightTheme = "" };
+
+            Assert.True(SaveSettings(settings));
+
+            var back = LoadSettings(out var problem);
+            Assert.Null(problem);
+            Assert.Equal(AgHouse.Core.Themes.BuiltInSchemes.WindowsName, back.DarkTheme);
+            Assert.Equal(AgHouse.Core.Themes.BuiltInSchemes.WindowsName, back.LightTheme);
+        }
+
+        [Fact]
+        public void SaveSettings_SchemesAndFlags_RoundTrip()
+        {
+            var settings = new AppSettings { CtrlDSplits = false, GroupWorkspaces = true, Updates = "off", AllowInputToAgentPanes = true };
+            settings.Schemes.Add(System.Text.Json.Nodes.JsonNode.Parse("""{ "name": "Mine", "background": "#101010" }"""));
+
+            Assert.True(SaveSettings(settings));
+
+            var back = LoadSettings(out _);
+            Assert.False(back.CtrlDSplits);
+            Assert.True(back.GroupWorkspaces);
+            Assert.Equal("off", back.Updates);
+            Assert.True(back.AllowInputToAgentPanes);
+            Assert.Equal("Mine", (string?)back.Schemes[0]!["name"]);
+        }
+
+        [Fact]
+        public void SaveSettings_WhenTheFolderCannotBeCreated_ReturnsFalse_AndDoesNotThrow()
+        {
+            var blocker = Path.Combine(_root, "blocker");
+            WriteFile(blocker, "I am a file");
+            AppStorage.Dir = Path.Combine(blocker, "sub");
+
+            bool ok = true;
+            var ex = Record.Exception(() => ok = SaveSettings(new AppSettings()));
+
+            Assert.Null(ex);
+            Assert.False(ok);
+            Assert.Equal("I am a file", File.ReadAllText(blocker));
+        }
+
+        // ---------------- ToJson / FromJson ----------------
+
+        [Fact]
+        public void ToJson_UsesCamelCaseKeys_AndFromJsonReadsThemBack()
+        {
+            var original = new AppSettings { FontSize = 17, Theme = "dark", DefaultProfile = "pwsh", Toasts = false };
+
+            var json = AppStorage.ToJson(original);
+            var back = AppStorage.FromJson(json);
+
+            Assert.Equal(17, (int?)json["fontSize"]);
+            Assert.Equal("dark", (string?)json["theme"]);
+            Assert.Equal("pwsh", (string?)json["defaultProfile"]);
+            Assert.Equal(17, back.FontSize);
+            Assert.Equal("dark", back.Theme);
+            Assert.Equal("pwsh", back.DefaultProfile);
+            Assert.False(back.Toasts);
+        }
+
+        [Fact]
+        public void FromJson_EmptyObject_GivesDefaults()
+        {
+            var s = AppStorage.FromJson([]);
+
+            Assert.Equal("system", s.Theme);
+            Assert.Equal(11, s.FontSize);
+        }
+
+        [Fact]
+        public void SessionExists_FollowsTheFile()
+        {
+            Assert.False(AppStorage.SessionExists);
+
+            SaveSession(SampleSession());
+
+            Assert.True(AppStorage.SessionExists);
+        }
+
+        // ---------------- real file format ----------------
+
+        [Fact]
+        public void Session_FileOnDisk_MatchesTheOptionsSessionModelTestsMirror()
+        {
+            var mirror = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+            {
+                WriteIndented = true,
+                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase) },
+            };
+            var session = SampleSession();
+
+            SaveSession(session);
+
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(session, mirror), File.ReadAllText(SessionFile(_root)));
+        }    }
 }
