@@ -5,9 +5,9 @@ using AgHouse.Core.Layout;
 namespace AgHouse.Tests;
 
 /// <summary>
-/// Session persistence, Core side. <c>AppStorage</c> (App project) saves <see cref="SessionDto"/> with the
-/// options below; <c>AppStorage.Json</c> is private and the file path is fixed to %APPDATA%, so the tests mirror
-/// the options. If those options change in AppStorage, update <see cref="Json"/> here too.
+/// Session persistence, Core side: <see cref="SessionDto"/> round trips with the options below, which mirror the private
+/// <c>AppStorage.Json</c>. The real <c>AppStorage</c> files are tested in AppStorageTests, which also checks that the
+/// session file on disk matches these options, so a drift between the two fails there.
 /// </summary>
 public class SessionModelTests
 {

@@ -64,7 +64,7 @@ public static class AppStorage
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    /// <summary>Folder for settings.json and session.json. Only tests change it (internal setter), to stay out of the real %APPDATA%.</summary>
+    /// <summary>Folder for settings.json and session.json. Only tests change it (internal setter), to stay out of the real %APPDATA%; production code must never assign it.</summary>
     public static string Dir { get; internal set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "aghouse");
 
